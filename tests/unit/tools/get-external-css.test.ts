@@ -32,11 +32,19 @@ const CSS = `:root {
 
 let fetchMock: ReturnType<typeof vi.fn>;
 
-const cssResponse = (body: string) => ({
+const cssResponse = (body: string, contentType: string | null = 'text/css; charset=utf-8') => ({
   ok: true,
   status: 200,
   statusText: 'OK',
+  headers: new Headers(contentType ? { 'content-type': contentType } : {}),
   text: async () => body,
+});
+
+const redirectResponse = (location: string) => ({
+  ok: false,
+  status: 302,
+  statusText: 'Found',
+  headers: new Headers({ location }),
 });
 
 beforeEach(() => {
@@ -64,12 +72,165 @@ describe('handleGetExternalCSS — URL handling', () => {
     expect(fetchMock.mock.calls[0]![0]).toBe('http://localhost:6006/main.css');
   });
 
-  it('accepts a subdomain of the Storybook host', async () => {
+  it('refuses a subdomain of the Storybook host: it is a different origin', async () => {
     stub.getStorybookUrl.mockReturnValue('https://example.com');
 
-    const response = await handleGetExternalCSS({ cssUrl: 'https://cdn.example.com/main.css' });
+    const text = responseText(
+      await handleGetExternalCSS({ cssUrl: 'https://cdn.example.com/main.css' })
+    );
+
+    expect(text).toContain('[SECURITY_ERROR]');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses another port on the Storybook host', async () => {
+    // The hole this closes: with a Storybook on localhost:6006 the hostname
+    // check let the tool read any other service on localhost.
+    const text = responseText(
+      await handleGetExternalCSS({ cssUrl: 'http://localhost:9000/internal' })
+    );
+
+    expect(text).toContain('[SECURITY_ERROR]');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses another scheme on the Storybook host', async () => {
+    stub.getStorybookUrl.mockReturnValue('https://example.com');
+
+    expect(
+      responseText(await handleGetExternalCSS({ cssUrl: 'http://example.com/main.css' }))
+    ).toContain('[SECURITY_ERROR]');
+    expect(responseText(await handleGetExternalCSS({ cssUrl: 'file:///etc/passwd' }))).toContain(
+      '[SECURITY_ERROR]'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts the Storybook origin when the Storybook lives under a path', async () => {
+    stub.getStorybookUrl.mockReturnValue('https://example.com/storybook');
+
+    const response = await handleGetExternalCSS({ cssUrl: 'https://example.com/assets/main.css' });
 
     expect(responseText(response)).not.toMatch(/^Error:/);
+  });
+});
+
+describe('handleGetExternalCSS — redirects', () => {
+  it('does not let fetch follow redirects on its own', async () => {
+    await handleGetExternalCSS({ cssUrl: '/main.css' });
+
+    expect(fetchMock.mock.calls[0]![1].redirect).toBe('manual');
+  });
+
+  it('refuses a redirect to another origin without requesting it', async () => {
+    fetchMock.mockResolvedValueOnce(redirectResponse('http://127.0.0.1:9000/secrets'));
+
+    const text = responseText(await handleGetExternalCSS({ cssUrl: '/main.css' }));
+
+    expect(text).toContain('[SECURITY_ERROR]');
+    expect(text).toContain('redirects to a different origin');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a redirect to another port of the same host', async () => {
+    fetchMock.mockResolvedValueOnce(redirectResponse('http://localhost:9000/secrets'));
+
+    expect(responseText(await handleGetExternalCSS({ cssUrl: '/main.css' }))).toContain(
+      '[SECURITY_ERROR]'
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('follows a redirect that stays on the Storybook origin', async () => {
+    fetchMock.mockResolvedValueOnce(redirectResponse('/assets/main.abc123.css'));
+
+    const data = parseToolResponse(await handleGetExternalCSS({ cssUrl: '/main.css' }));
+
+    expect(fetchMock.mock.calls[1]![0]).toBe('http://localhost:6006/assets/main.abc123.css');
+    expect(data.tokenCount).toBe(7);
+  });
+
+  it('gives up on a redirect loop', async () => {
+    fetchMock.mockResolvedValue(redirectResponse('/main.css'));
+
+    const text = responseText(await handleGetExternalCSS({ cssUrl: '/main.css' }));
+
+    expect(text).toContain('[SECURITY_ERROR]');
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe('handleGetExternalCSS — content checks', () => {
+  it('refuses a response that is not a stylesheet', async () => {
+    fetchMock.mockResolvedValue(cssResponse('{"token":"secret"}', 'application/json'));
+
+    const text = responseText(await handleGetExternalCSS({ cssUrl: '/api/config' }));
+
+    expect(text).toContain('[SECURITY_ERROR]');
+    expect(text).toContain('not a stylesheet');
+    expect(text).not.toContain('secret');
+  });
+
+  it('refuses a response with no content type', async () => {
+    fetchMock.mockResolvedValue(cssResponse('body { }', null));
+
+    expect(responseText(await handleGetExternalCSS({ cssUrl: '/main.css' }))).toContain(
+      'not a stylesheet'
+    );
+  });
+
+  it('refuses a file whose declared size is over the limit', async () => {
+    const text = vi.fn();
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'text/css', 'content-length': '6000000' }),
+      text,
+    });
+
+    expect(responseText(await handleGetExternalCSS({ cssUrl: '/huge.css' }))).toContain(
+      'larger than the 5 MB limit'
+    );
+    expect(text).not.toHaveBeenCalled();
+  });
+
+  it('stops reading a stream that grows past the limit', async () => {
+    const chunk = new Uint8Array(1024 * 1024);
+    let reads = 0;
+    const cancel = vi.fn().mockResolvedValue(undefined);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      headers: new Headers({ 'content-type': 'text/css' }),
+      body: {
+        getReader: () => ({
+          read: async () => {
+            reads++;
+            return { done: false, value: chunk };
+          },
+          cancel,
+        }),
+      },
+    });
+
+    expect(responseText(await handleGetExternalCSS({ cssUrl: '/endless.css' }))).toContain(
+      'larger than the 5 MB limit'
+    );
+    expect(reads).toBe(6);
+    expect(cancel).toHaveBeenCalled();
+  });
+
+  it('reads a streamed stylesheet that fits', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(CSS, { status: 200, headers: { 'content-type': 'text/css' } })
+    );
+
+    const data = parseToolResponse(await handleGetExternalCSS({ cssUrl: '/main.css' }));
+
+    expect(data.tokenCount).toBe(7);
+    expect(data.fileSize).toBe(CSS.length);
   });
 
   it('refuses a third-party host', async () => {
@@ -192,7 +353,12 @@ describe('handleGetExternalCSS — full CSS mode', () => {
 
 describe('handleGetExternalCSS — failures', () => {
   it('reports an HTTP failure with its status', async () => {
-    fetchMock.mockResolvedValue({ ok: false, status: 404, statusText: 'Not Found' });
+    fetchMock.mockResolvedValue({
+      ok: false,
+      status: 404,
+      statusText: 'Not Found',
+      headers: new Headers(),
+    });
 
     const text = responseText(await handleGetExternalCSS({ cssUrl: '/missing.css' }));
 

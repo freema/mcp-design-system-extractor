@@ -130,20 +130,113 @@ function getTokenCategory(token: DesignToken): keyof OrganizedTokens {
   }
 }
 
-function isDomainAllowed(cssUrl: string, storybookUrl: string): boolean {
-  try {
-    const cssUrlObj = new URL(cssUrl);
-    const storybookUrlObj = new URL(storybookUrl);
+/** Upper bound on a stylesheet this tool will download. */
+const MAX_CSS_BYTES = 5 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 
-    // Allow same domain and subdomain
+/**
+ * Whether a URL is on the Storybook's own origin: scheme, host and port.
+ *
+ * Comparing hostnames alone let `http://localhost:9000/...` through for a
+ * Storybook on `http://localhost:6006`, so the tool could be pointed at any
+ * other service on the same machine.
+ */
+function isOriginAllowed(cssUrl: string, storybookUrl: string): boolean {
+  try {
+    const css = new URL(cssUrl);
     return (
-      cssUrlObj.hostname === storybookUrlObj.hostname ||
-      cssUrlObj.hostname.endsWith('.' + storybookUrlObj.hostname)
+      (css.protocol === 'http:' || css.protocol === 'https:') &&
+      css.origin === new URL(storybookUrl).origin
     );
   } catch {
     // If URL parsing fails, it's not allowed
     return false;
   }
+}
+
+function securityError(url: string, reason: string): Error {
+  return new Error(createSecurityError('fetch external CSS', url, reason).message);
+}
+
+/**
+ * Fetch a stylesheet, following redirects by hand so each hop is checked.
+ * `fetch` on its own follows a redirect to any host without telling anyone.
+ */
+async function fetchSameOrigin(
+  url: string,
+  storybookUrl: string,
+  signal: AbortSignal
+): Promise<Response> {
+  let current = url;
+
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const response = await fetch(current, {
+      signal,
+      redirect: 'manual',
+      headers: {
+        Accept: 'text/css,*/*;q=0.1',
+        'User-Agent': 'MCP-Design-System-Extractor/1.0',
+      },
+    });
+
+    if (response.status < 300 || response.status >= 400) {
+      return response;
+    }
+
+    const location = response.headers?.get('location');
+    if (!location) {
+      return response;
+    }
+
+    const next = new URL(location, current).toString();
+    if (!isOriginAllowed(next, storybookUrl)) {
+      throw securityError(
+        next,
+        'CSS URL redirects to a different origin. Only URLs on the Storybook origin are permitted for security reasons.'
+      );
+    }
+    current = next;
+  }
+
+  throw securityError(current, `CSS URL redirects more than ${MAX_REDIRECTS} times.`);
+}
+
+/** Read a response body as text, refusing anything over MAX_CSS_BYTES. */
+async function readLimitedText(response: Response, url: string): Promise<string> {
+  const tooLarge = () =>
+    securityError(url, `CSS file is larger than the ${formatBytes(MAX_CSS_BYTES)} limit.`);
+
+  const declared = Number(response.headers?.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_CSS_BYTES) {
+    throw tooLarge();
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (Buffer.byteLength(text) > MAX_CSS_BYTES) {
+      throw tooLarge();
+    }
+    return text;
+  }
+
+  // Content-Length can be absent or wrong, so the limit is enforced while
+  // reading rather than trusted from the header.
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    received += value.byteLength;
+    if (received > MAX_CSS_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function makeAbsoluteUrl(url: string, baseUrl: string): Promise<string> {
@@ -171,14 +264,12 @@ export async function handleGetExternalCSS(input: any) {
     // Make URL absolute if it's relative
     const absoluteUrl = await makeAbsoluteUrl(validatedInput.cssUrl, baseUrl);
 
-    // Security check: Only allow URLs from the same domain as Storybook
-    if (!isDomainAllowed(absoluteUrl, baseUrl)) {
-      const securityError = createSecurityError(
-        'fetch external CSS',
+    // Security check: only the Storybook's own origin, on every hop.
+    if (!isOriginAllowed(absoluteUrl, baseUrl)) {
+      throw securityError(
         absoluteUrl,
-        'CSS URL domain is not allowed. Only URLs from the Storybook domain are permitted for security reasons.'
+        'CSS URL origin is not allowed. Only URLs on the Storybook origin (same scheme, host and port) are permitted for security reasons.'
       );
-      throw new Error(securityError.message);
     }
 
     // Fetch CSS content with timeout
@@ -186,15 +277,31 @@ export async function handleGetExternalCSS(input: any) {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
-    let response;
+    let cssContent: string;
     try {
-      response = await fetch(absoluteUrl, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'text/css,*/*;q=0.1',
-          'User-Agent': 'MCP-Design-System-Extractor/1.0',
-        },
-      });
+      const response = await fetchSameOrigin(absoluteUrl, baseUrl, controller.signal);
+
+      if (!response.ok) {
+        const connectionError = createConnectionError(
+          'fetch external CSS',
+          absoluteUrl,
+          `HTTP ${response.status}: ${response.statusText}`,
+          response.status
+        );
+        throw new Error(connectionError.message);
+      }
+
+      // Anything that is not a stylesheet is refused before it is read, so
+      // the tool cannot be used to read other resources of the origin.
+      const contentType = response.headers?.get('content-type') ?? '';
+      if (!/^text\/css\b/i.test(contentType.trim())) {
+        throw securityError(
+          absoluteUrl,
+          `Response is not a stylesheet (content-type: ${contentType || 'none'}).`
+        );
+      }
+
+      cssContent = await readLimitedText(response, absoluteUrl);
     } catch (error: any) {
       if (error.name === 'AbortError') {
         const timeoutError = createTimeoutError(
@@ -205,23 +312,15 @@ export async function handleGetExternalCSS(input: any) {
         );
         throw new Error(timeoutError.message, { cause: error });
       }
+      if (/^\[[A-Z_]+\]/.test(error.message ?? '')) {
+        throw error;
+      }
       const connectionError = createConnectionError('fetch external CSS', absoluteUrl, error);
       throw new Error(connectionError.message, { cause: error });
     } finally {
       clearTimeout(timeoutId);
     }
 
-    if (!response.ok) {
-      const connectionError = createConnectionError(
-        'fetch external CSS',
-        absoluteUrl,
-        `HTTP ${response.status}: ${response.statusText}`,
-        response.status
-      );
-      throw new Error(connectionError.message);
-    }
-
-    const cssContent = await response.text();
     const contentLength = cssContent.length;
 
     // Always perform CSS analysis

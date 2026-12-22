@@ -129,7 +129,7 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for detailed setup instructions.
    - **DEFAULT**: Returns only design tokens + file stats (avoids token limits)
    - Extracts & categorizes tokens: colors, spacing, typography, shadows
    - Use `includeFullCSS: true` only when you need full CSS content
-   - Security-protected: only accepts URLs from same domain as Storybook
+   - Security-protected: only accepts URLs on the Storybook origin (same scheme, host and port), checks every redirect, and only reads `text/css` responses up to 5 MB
 
 ### Job Management Tools
 
