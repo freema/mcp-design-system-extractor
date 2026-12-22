@@ -179,9 +179,13 @@ function getPurposePatterns(purpose: string): { patterns: RegExp[]; description:
   }
 
   // Create patterns from the purpose string
-  const words = purposeLower.split(/\s+/);
+  // The words are matched literally: a purpose such as "c++" is not a valid
+  // regular expression and used to throw.
+  const words = purposeLower.split(/\s+/).filter(Boolean);
   return {
-    patterns: words.map((word: string) => new RegExp(word, 'i')),
+    patterns: words.map(
+      (word: string) => new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i')
+    ),
     description: `Components related to ${purpose}`,
   };
 }

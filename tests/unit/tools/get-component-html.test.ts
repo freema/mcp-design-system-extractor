@@ -191,3 +191,38 @@ describe('handleGetComponentHTML — validation', () => {
     ).toContain('alert');
   });
 });
+
+describe('handleGetComponentHTML — error category', () => {
+  it('reports a story that failed to render as what it is, not as a CORS problem', async () => {
+    // The formatted connection error lists "Check CORS" among its
+    // troubleshooting steps; re-categorising by that text turned every render
+    // failure into a SECURITY_ERROR.
+    const { createConnectionError } = await import('../../../src/utils/error-formatter.js');
+    stub.fetchComponentHTML.mockRejectedValue(
+      new Error(
+        createConnectionError(
+          'fetch component HTML',
+          'http://localhost:6006/iframe.html?id=alert--danger',
+          new Error('Could not load story content for alert--danger after 80 polls within 9000ms.')
+        ).message
+      )
+    );
+
+    const text = responseText(
+      await handleGetComponentHTML({ componentId: 'alert--danger', async: false })
+    );
+
+    expect(text).toContain('[CONNECTION_ERROR]');
+    expect(text).not.toContain('[SECURITY_ERROR]');
+    expect(text).toContain('Could not load story content');
+  });
+
+  it('documents the default timeout the code really uses', async () => {
+    const { getComponentHTMLTool } = await import('../../../src/tools/get-component-html.js');
+    const { OPERATION_TIMEOUTS } = await import('../../../src/utils/timeout-constants.js');
+
+    expect((getComponentHTMLTool.inputSchema.properties as any).timeout.description).toContain(
+      `Default is ${OPERATION_TIMEOUTS.fetchComponentHTML}ms`
+    );
+  });
+});

@@ -132,6 +132,27 @@ describe('handleSearchComponents', () => {
 });
 
 describe('handleSearchComponents — robustness', () => {
+  it('treats a purpose with regex metacharacters as plain text', async () => {
+    // "c++" is not a valid regular expression and used to throw.
+    const response = await handleSearchComponents({ purpose: 'c++' });
+
+    expect(responseText(response)).not.toMatch(/^Error:/);
+    expect(names(response)).toEqual([]);
+  });
+
+  it('matches a custom purpose literally', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        a: { id: 'a-b--x', title: 'A.B', name: 'X' },
+        b: { id: 'axb--x', title: 'AxB', name: 'X' },
+      },
+    });
+
+    // As a regex "a.b" would match both.
+    expect(names(await handleSearchComponents({ purpose: 'a.b' }))).toEqual(['A.B']);
+  });
+
   it('returns same-named components from different paths separately', async () => {
     stub.fetchStoriesIndex.mockResolvedValue({
       v: 5,

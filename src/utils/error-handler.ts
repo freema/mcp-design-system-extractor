@@ -70,6 +70,15 @@ export function handleErrorWithContext(
     ...context,
   };
 
+  // An error that was already formatted says what it is. Re-deriving the
+  // category from its text went wrong because that text includes
+  // troubleshooting advice: a story that failed to render carries the step
+  // "Check CORS" and was therefore reported as a security error.
+  const tagged = /^\[([A-Z_]+)\]/.exec(errorMessage);
+  if (tagged && (Object.values(ErrorCategory) as string[]).includes(tagged[1]!)) {
+    return handleError(error);
+  }
+
   // Auto-categorize based on error patterns
   if (lowerMessage.includes('timeout') || lowerMessage.includes('timed out')) {
     category = ErrorCategory.TIMEOUT_ERROR;
@@ -77,7 +86,7 @@ export function handleErrorWithContext(
     category = ErrorCategory.NOT_FOUND_ERROR;
   } else if (isSSLCertificateError(error)) {
     category = ErrorCategory.CERTIFICATE_ERROR;
-  } else if (lowerMessage.includes('cors') || lowerMessage.includes('blocked by client')) {
+  } else if (/cors (policy|error|request)|blocked by cors|blocked by client/.test(lowerMessage)) {
     category = ErrorCategory.SECURITY_ERROR;
   } else if (
     lowerMessage.includes('parse') ||
