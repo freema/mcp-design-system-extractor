@@ -1,5 +1,5 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
 import { formatSuccessResponse, handleErrorWithContext } from '../utils/error-handler.js';
 import { validateListComponentsInput } from '../utils/validators.js';
 import { applyPagination, formatPaginationMessage } from '../utils/pagination.js';
@@ -43,7 +43,7 @@ export async function handleListComponents(input: any) {
   let validatedInput: any;
   try {
     validatedInput = validateListComponentsInput(input);
-    const client = new StorybookClient();
+    const client = getSharedStorybookClient();
 
     const storiesIndex = await client.fetchStoriesIndex();
 

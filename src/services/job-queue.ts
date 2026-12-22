@@ -1,5 +1,6 @@
 import { ComponentHTML } from '../types/storybook.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
+import { isDocsEntry } from '../utils/story-mapper.js';
 import { filterStorybookStyles } from '../utils/html-css-parser.js';
 import { getEnvironmentTimeout, OPERATION_TIMEOUTS } from '../utils/timeout-constants.js';
 
@@ -34,23 +35,12 @@ class JobQueue {
   private maxConcurrent = 2;
   private processorInterval: NodeJS.Timeout | null = null;
   private cleanupInterval: NodeJS.Timeout | null = null;
-  private storybookClient: StorybookClient | null = null;
 
   /**
    * Generate unique job ID
    */
   private generateJobId(): string {
     return `job_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-  }
-
-  /**
-   * Get or create Storybook client
-   */
-  private getClient(): StorybookClient {
-    if (!this.storybookClient) {
-      this.storybookClient = new StorybookClient();
-    }
-    return this.storybookClient;
   }
 
   /**
@@ -213,7 +203,7 @@ class JobQueue {
    * Execute get_component_html logic
    */
   private async executeGetComponentHTML(input: any): Promise<any> {
-    const client = this.getClient();
+    const client = getSharedStorybookClient();
     const timeout = input.timeout
       ? getEnvironmentTimeout(input.timeout)
       : getEnvironmentTimeout(OPERATION_TIMEOUTS.fetchComponentHTML);
@@ -229,7 +219,12 @@ class JobQueue {
       let resolvedStoryId: string | null = null;
       let defaultStoryId: string | null = null;
 
-      for (const [id] of Object.entries(storiesData as Record<string, any>)) {
+      for (const [id, entry] of Object.entries(storiesData as Record<string, any>)) {
+        // A docs page shares the component's id prefix but has nothing to
+        // render into #storybook-root, and it usually sorts first.
+        if (isDocsEntry(entry)) {
+          continue;
+        }
         const storyComponentId = id.split('--')[0] || '';
         if (storyComponentId.toLowerCase() === componentIdLower) {
           if (!resolvedStoryId) {
@@ -247,16 +242,24 @@ class JobQueue {
       }
     }
 
+    let timer: NodeJS.Timeout | undefined;
     const timeoutPromise = new Promise((_, reject) => {
-      setTimeout(() => {
+      timer = setTimeout(() => {
         reject(new Error(`Operation timed out after ${timeout}ms`));
       }, timeout);
     });
 
-    const componentHTML = (await Promise.race([
-      client.fetchComponentHTML(storyId),
-      timeoutPromise,
-    ])) as ComponentHTML;
+    let componentHTML: ComponentHTML;
+    try {
+      componentHTML = (await Promise.race([
+        client.fetchComponentHTML(storyId, { timeoutMs: timeout }),
+        timeoutPromise,
+      ])) as ComponentHTML;
+    } finally {
+      // Left running, this timer kept the process alive for up to a minute
+      // after the client had gone.
+      clearTimeout(timer);
+    }
 
     // Filter Storybook CSS if styles requested
     const filteredStyles = input.includeStyles
@@ -303,6 +306,8 @@ class JobQueue {
         void this.processQueue();
       }
     }, 1000);
+    // Housekeeping must never be the reason the process is still running.
+    this.processorInterval.unref();
 
     // Cleanup every 5 minutes
     this.cleanupInterval = setInterval(
@@ -311,6 +316,7 @@ class JobQueue {
       },
       5 * 60 * 1000
     );
+    this.cleanupInterval.unref();
   }
 
   /**

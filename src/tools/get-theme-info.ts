@@ -1,9 +1,10 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
 import { handleError, formatSuccessResponse } from '../utils/error-handler.js';
 import { validateGetThemeInfoInput } from '../utils/validators.js';
 import { ThemeInfo } from '../types/storybook.js';
 import { extractDesignTokens } from '../utils/html-css-parser.js';
+import { isDocsEntry } from '../utils/story-mapper.js';
 
 export const getThemeInfoTool: Tool = {
   name: 'get_theme_info',
@@ -23,7 +24,7 @@ export async function handleGetThemeInfo(input: any) {
   try {
     const validatedInput = validateGetThemeInfoInput(input);
     const includeAll = validatedInput.includeAll || false;
-    const client = new StorybookClient();
+    const client = getSharedStorybookClient();
 
     // Try to find a theme or foundation story
     const index = await client.fetchStoriesIndex();
@@ -46,7 +47,11 @@ export async function handleGetThemeInfo(input: any) {
 
     let themeStoryId: string | null = null;
 
-    for (const [storyId, story] of Object.entries(stories)) {
+    // Docs pages match the theme patterns more often than stories do
+    // ("Foundations/Colors" is typically an MDX page) but cannot be rendered.
+    const renderable = Object.entries(stories).filter(([, story]) => !isDocsEntry(story));
+
+    for (const [storyId, story] of renderable) {
       const title = story.title || '';
       const name = story.name || story.story || '';
 
@@ -58,8 +63,7 @@ export async function handleGetThemeInfo(input: any) {
 
     // If no theme story found, try to get any story to extract theme info
     if (!themeStoryId) {
-      const firstStoryKey = Object.keys(stories)[0];
-      themeStoryId = firstStoryKey || null;
+      themeStoryId = renderable[0]?.[0] ?? null;
     }
 
     if (!themeStoryId) {
@@ -157,17 +161,6 @@ export async function handleGetThemeInfo(input: any) {
         }
         (theme as any).other[name] = value;
       }
-    }
-
-    // Add common breakpoint values if not found
-    if (Object.keys(theme.breakpoints).length === 0) {
-      theme.breakpoints = {
-        '--breakpoint-xs': '0px',
-        '--breakpoint-sm': '600px',
-        '--breakpoint-md': '960px',
-        '--breakpoint-lg': '1280px',
-        '--breakpoint-xl': '1920px',
-      };
     }
 
     const response = {

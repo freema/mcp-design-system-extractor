@@ -118,19 +118,56 @@ describe('handleGetThemeInfo', () => {
     expect(theme.colors).toEqual({ '--color-accent': '#ff0000' });
   });
 
-  it('substitutes default breakpoints when the design system defines none', async () => {
+  it('reports no breakpoints when the design system defines none', async () => {
+    // It used to fill in 0/600/960/1280/1920px and present them as the design
+    // system's own tokens, indistinguishable from real ones.
     indexWith({ 'theme--tokens': { title: 'Theme', name: 'Tokens' } });
     htmlWith([':root { --color-primary: #000; }']);
 
     const { theme } = parseToolResponse(await handleGetThemeInfo({}));
 
-    expect(Object.keys(theme.breakpoints)).toEqual([
-      '--breakpoint-xs',
-      '--breakpoint-sm',
-      '--breakpoint-md',
-      '--breakpoint-lg',
-      '--breakpoint-xl',
-    ]);
+    expect(theme.breakpoints).toEqual({});
+  });
+
+  it('skips a docs page even when it is the best title match', async () => {
+    // "Foundations/Colors" is usually an MDX page. It cannot be rendered as a
+    // story, so picking it made the whole tool fail.
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        'foundations-colors--docs': {
+          id: 'foundations-colors--docs',
+          title: 'Foundations/Colors',
+          name: 'Docs',
+          type: 'docs',
+        },
+        'components-button--primary': {
+          id: 'components-button--primary',
+          title: 'Components/Button',
+          name: 'Primary',
+          type: 'story',
+        },
+      },
+    });
+    htmlWith([':root { --color-primary: #000; }']);
+
+    const data = parseToolResponse(await handleGetThemeInfo({}));
+
+    expect(data.sourceStoryId).toBe('components-button--primary');
+  });
+
+  it('reports an index that holds only docs pages', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        'intro--docs': { id: 'intro--docs', title: 'Intro', name: 'Docs', type: 'docs' },
+      },
+    });
+
+    expect(responseText(await handleGetThemeInfo({}))).toContain(
+      'No stories available to extract theme information'
+    );
+    expect(stub.fetchComponentHTML).not.toHaveBeenCalled();
   });
 
   it('drops uncategorised tokens unless includeAll is set', async () => {

@@ -1,5 +1,5 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
 import { formatSuccessResponse, handleErrorWithContext } from '../utils/error-handler.js';
 import { validateSearchComponentsInput } from '../utils/validators.js';
 import { applyPagination, formatPaginationMessage } from '../utils/pagination.js';
@@ -189,7 +189,7 @@ function getPurposePatterns(purpose: string): { patterns: RegExp[]; description:
 export async function handleSearchComponents(input: any) {
   try {
     const validatedInput = validateSearchComponentsInput(input);
-    const client = new StorybookClient();
+    const client = getSharedStorybookClient();
     const searchIn = validatedInput.searchIn || 'all';
     const query = (validatedInput.query || '').toLowerCase();
     const purpose = validatedInput.purpose;

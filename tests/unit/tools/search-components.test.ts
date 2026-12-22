@@ -130,3 +130,33 @@ describe('handleSearchComponents', () => {
     expect(responseText(await handleSearchComponents({ query: '*' }))).toMatch(/^Error:/);
   });
 });
+
+describe('handleSearchComponents — robustness', () => {
+  it('returns same-named components from different paths separately', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        a: { id: 'core-button--default', title: 'Core/Button', name: 'Default' },
+        b: { id: 'legacy-button--default', title: 'Legacy/Button', name: 'Default' },
+      },
+    });
+
+    const data = parseToolResponse(await handleSearchComponents({ query: 'button' }));
+
+    expect(data.map((c: any) => c.id).sort()).toEqual(['core-button', 'legacy-button']);
+  });
+
+  it('does not count or return docs pages', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        d: { id: 'avatar--docs', title: 'Avatar', name: 'Docs', type: 'docs' },
+        s: { id: 'avatar--large', title: 'Avatar', name: 'Large', type: 'story' },
+      },
+    });
+
+    const [avatar] = parseToolResponse(await handleSearchComponents({ query: 'avatar' }));
+
+    expect(avatar.stories.map((s: any) => s.id)).toEqual(['avatar--large']);
+  });
+});

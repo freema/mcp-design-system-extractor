@@ -168,6 +168,7 @@ describe('structured output matches the declared schema', () => {
         ok: true,
         status: 200,
         statusText: 'OK',
+        headers: new Headers({ 'content-type': 'text/css' }),
         text: async () => ':root { --color-primary: #0055ff; }',
       })
     );

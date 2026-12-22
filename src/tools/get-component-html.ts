@@ -1,8 +1,9 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
 import { formatSuccessResponse, handleErrorWithContext } from '../utils/error-handler.js';
 import { validateGetComponentHTMLInput } from '../utils/validators.js';
 import { jobQueue } from '../services/job-queue.js';
+import { isDocsEntry } from '../utils/story-mapper.js';
 
 export const getComponentHTMLTool: Tool = {
   name: 'get_component_html',
@@ -34,7 +35,7 @@ export const getComponentHTMLTool: Tool = {
       timeout: {
         type: 'number',
         description:
-          'Custom timeout in milliseconds (5000-60000). Only used in sync mode (async=false). Default is 15000ms.',
+          'Timeout in milliseconds (5000-60000) for fetching and rendering the story. Default is 10000ms.',
       },
     },
     required: ['componentId'],
@@ -48,13 +49,17 @@ export async function handleGetComponentHTML(input: any) {
 
     // Handle variantsOnly mode - return list of variants synchronously (fast operation)
     if (validatedInput.variantsOnly) {
-      const client = new StorybookClient();
+      const client = getSharedStorybookClient();
       const storiesIndex = await client.fetchStoriesIndex();
       const storiesData = storiesIndex.stories || storiesIndex.entries;
       const componentId = validatedInput.componentId.toLowerCase();
 
       const variants: string[] = [];
-      for (const [storyId] of Object.entries(storiesData as Record<string, any>)) {
+      for (const [storyId, entry] of Object.entries(storiesData as Record<string, any>)) {
+        // A docs page is not a variant that can be rendered.
+        if (isDocsEntry(entry)) {
+          continue;
+        }
         const storyComponentId = storyId.split('--')[0] || '';
         if (storyComponentId.toLowerCase() === componentId) {
           const variantName = storyId.split('--')[1] || 'default';

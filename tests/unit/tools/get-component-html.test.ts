@@ -65,6 +65,22 @@ describe('handleGetComponentHTML — variantsOnly', () => {
     expect(text).toContain('No variants found for component: nope');
   });
 
+  it('does not list the docs page as a variant', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        'avatar--docs': { id: 'avatar--docs', title: 'Avatar', name: 'Docs', type: 'docs' },
+        'avatar--large': { id: 'avatar--large', title: 'Avatar', name: 'Large', type: 'story' },
+      },
+    });
+
+    const data = parseToolResponse(
+      await handleGetComponentHTML({ componentId: 'avatar', variantsOnly: true })
+    );
+
+    expect(data.variants).toEqual(['large']);
+  });
+
   it('never touches the browser path', async () => {
     await handleGetComponentHTML({ componentId: 'alert', variantsOnly: true });
 
@@ -126,13 +142,13 @@ describe('handleGetComponentHTML — sync mode', () => {
   it('resolves a bare component id, preferring the --default story', async () => {
     await handleGetComponentHTML({ componentId: 'components-button', async: false });
 
-    expect(stub.fetchComponentHTML).toHaveBeenCalledWith('components-button--default');
+    expect(stub.fetchComponentHTML.mock.calls[0]![0]).toBe('components-button--default');
   });
 
   it('falls back to the first story when there is no --default', async () => {
     await handleGetComponentHTML({ componentId: 'alert', async: false });
 
-    expect(stub.fetchComponentHTML).toHaveBeenCalledWith('alert--danger');
+    expect(stub.fetchComponentHTML.mock.calls[0]![0]).toBe('alert--danger');
   });
 
   it('reports a component with no stories', async () => {

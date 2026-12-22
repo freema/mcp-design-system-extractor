@@ -6,7 +6,7 @@ import {
   COMPONENT_HTML,
   type StorybookClientStub,
 } from '../../helpers/storybook-fixture.js';
-import { getEnvironmentTimeout } from '../../../src/utils/timeout-constants.js';
+import { getEnvironmentTimeout, OPERATION_TIMEOUTS } from '../../../src/utils/timeout-constants.js';
 
 let stub: StorybookClientStub;
 
@@ -136,7 +136,9 @@ describe('jobQueue.runSync', () => {
       componentId: 'components-button',
     });
 
-    expect(stub.fetchComponentHTML).toHaveBeenCalledWith('components-button--default');
+    expect(stub.fetchComponentHTML).toHaveBeenCalledWith('components-button--default', {
+      timeoutMs: getEnvironmentTimeout(OPERATION_TIMEOUTS.fetchComponentHTML),
+    });
     expect(result.storyId).toBe(COMPONENT_HTML.storyId);
   });
 
@@ -163,6 +165,54 @@ describe('jobQueue.runSync', () => {
     await vi.advanceTimersByTimeAsync(effective + 1);
     await assertion;
     vi.useRealTimers();
+  });
+
+  it('hands the requested timeout to the fetch, so rendering can use all of it', async () => {
+    // The timeout used to stop at the queue: the render wait underneath was a
+    // fixed 8s, so asking for 60s still failed after 8.
+    await jobQueue.runSync('get_component_html', {
+      componentId: 'components-button--primary',
+      timeout: 60000,
+    });
+
+    expect(stub.fetchComponentHTML).toHaveBeenCalledWith('components-button--primary', {
+      timeoutMs: getEnvironmentTimeout(60000),
+    });
+  });
+
+  it('leaves no timer behind once the fetch has finished', async () => {
+    vi.useFakeTimers();
+    await jobQueue.runSync('get_component_html', { componentId: 'components-button--primary' });
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it('never resolves a bare component id to its docs page', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        'avatar--docs': { id: 'avatar--docs', title: 'Avatar', name: 'Docs', type: 'docs' },
+        'avatar--large': { id: 'avatar--large', title: 'Avatar', name: 'Large', type: 'story' },
+      },
+    });
+
+    await jobQueue.runSync('get_component_html', { componentId: 'avatar' });
+
+    expect(stub.fetchComponentHTML.mock.calls[0]![0]).toBe('avatar--large');
+  });
+
+  it('reports a component that has only a docs page as having no stories', async () => {
+    stub.fetchStoriesIndex.mockResolvedValue({
+      v: 5,
+      entries: {
+        'intro--docs': { id: 'intro--docs', title: 'Intro', name: 'Docs', type: 'docs' },
+      },
+    });
+
+    await expect(jobQueue.runSync('get_component_html', { componentId: 'intro' })).rejects.toThrow(
+      'No stories found for component: intro'
+    );
   });
 });
 

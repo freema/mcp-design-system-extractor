@@ -15,6 +15,8 @@ import {
 import * as tools from './tools/index.js';
 import { jobQueue } from './services/job-queue.js';
 import { OUTPUT_SCHEMAS } from './config/output-schemas.js';
+import { closeSharedStorybookClient } from './utils/shared-client.js';
+import { installShutdownHandlers } from './utils/shutdown.js';
 
 const toolHandlers = new Map<string, (input: any) => Promise<any>>([
   ['list_components', tools.handleListComponents],
@@ -89,6 +91,16 @@ async function main() {
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
+
+  installShutdownHandlers({
+    stdin: process.stdin,
+    signals: process,
+    cleanup: async () => {
+      jobQueue.stopProcessor();
+      await closeSharedStorybookClient();
+    },
+    exit: code => process.exit(code),
+  });
 
   console.error('Storybook Design System Extractor MCP server running on stdio');
 }

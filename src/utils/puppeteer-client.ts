@@ -20,12 +20,18 @@ export function isRenderedStory(content: string): boolean {
 export class PuppeteerClient {
   private browser: Browser | null = null;
 
+  /**
+   * @param onDisconnected called when the browser goes away on its own (it
+   *   crashed or was killed), so the owner can stop handing out this client.
+   */
+  constructor(private readonly onDisconnected?: () => void) {}
+
   async launch(): Promise<void> {
     if (this.browser) {
       return; // Already launched
     }
 
-    this.browser = await puppeteer.launch({
+    const browser = await puppeteer.launch({
       headless: true,
       // @ts-expect-error ignoreHTTPSErrors is valid but not in LaunchOptions type
       ignoreHTTPSErrors: true,
@@ -46,19 +52,36 @@ export class PuppeteerClient {
         '--single-process',
       ],
     });
+
+    this.browser = browser;
+    // A dead browser used to stay cached: every later call failed against it
+    // until the server was restarted.
+    browser.on('disconnected', () => {
+      if (this.browser === browser) {
+        this.browser = null;
+        this.onDisconnected?.();
+      }
+    });
   }
 
   async close(): Promise<void> {
-    if (this.browser) {
-      await this.browser.close();
+    const browser = this.browser;
+    if (browser) {
+      // Cleared first so the `disconnected` event this triggers is not
+      // mistaken for a crash.
       this.browser = null;
+      await browser.close();
     }
   }
 
+  /**
+   * @param budgetMs time allowed for the whole call: navigation and waiting
+   *   for the story to render share it.
+   */
   async fetchComponentHTML(
     url: string,
     storyId: string,
-    waitMs: number = 8000
+    budgetMs: number = 8000
   ): Promise<ComponentHTML> {
     if (!this.browser) {
       throw new Error('PuppeteerClient not launched. Call launch() first.');
@@ -68,18 +91,27 @@ export class PuppeteerClient {
     // meant two simultaneous fetches navigated the same tab — whichever
     // started second tore the first one's document out from under it, so one
     // of the pair reliably failed. Pages are cheap; the browser stays shared.
+    const deadline = Date.now() + budgetMs;
     const page = await this.browser.newPage();
-    page.setDefaultTimeout(30000);
+    page.setDefaultTimeout(Math.max(budgetMs, 30000));
 
     try {
-      // Navigate to the page
-      await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
+      // Navigate to the page. "Network idle" is only a hint that rendering
+      // has settled: a page that keeps a connection busy never reaches it
+      // although the story is on screen. So running out of time here is not
+      // a failure yet; the check below decides.
+      await page
+        .goto(url, { waitUntil: 'networkidle0', timeout: budgetMs })
+        .catch((error: unknown) => {
+          if ((error as { name?: string } | null)?.name !== 'TimeoutError') {
+            throw error;
+          }
+        });
 
       // Poll #storybook-root until the story renders. Bounded by a deadline
       // rather than an attempt count: the old 15 x 1s loop could run for 15s
       // against a 10s caller timeout, so a slow story always failed as a
       // timeout instead of a useful error.
-      const deadline = Date.now() + waitMs;
       let finalContent: string | null = null;
       let polls = 0;
 
@@ -100,7 +132,7 @@ export class PuppeteerClient {
 
       if (finalContent === null) {
         throw new Error(
-          `Could not load story content for ${storyId} after ${polls} polls over ${waitMs}ms. The story may be misconfigured or still loading.`
+          `Could not load story content for ${storyId} after ${polls} polls within ${budgetMs}ms. The story may be misconfigured or still loading.`
         );
       }
 

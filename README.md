@@ -97,7 +97,9 @@ See [DEVELOPMENT.md](./DEVELOPMENT.md) for detailed setup instructions.
 2. **get_component_html**
    - Extracts HTML from a specific component story
    - **Async by default**: Returns `job_id`, use `job_status` to poll for results
-   - Set `async: false` for synchronous mode (uses `timeout` parameter)
+   - Set `async: false` for synchronous mode
+   - `timeout` (5000-60000 ms, default 10000) covers fetching and rendering the story
+   - Documentation pages (`type: "docs"` in the index) are not stories and are skipped
    - Use `variantsOnly: true` to get list of available variants (sync, fast)
    - Optional `includeStyles: true` for CSS extraction (Storybook CSS filtered out)
    - Story ID format: `"component-name--story-name"` or just `"component-name"` (auto-resolves to default variant)

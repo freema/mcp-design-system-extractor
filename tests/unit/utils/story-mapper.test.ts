@@ -5,6 +5,8 @@ import {
   getComponentsArray,
   toCompactComponent,
   toCompactComponents,
+  isDocsEntry,
+  componentIdOf,
 } from '../../../src/utils/story-mapper.js';
 
 const story = (id: string, title: string, name: string) => ({ id, title, name });
@@ -28,20 +30,24 @@ describe('mapStoriesToComponents', () => {
   it('groups stories by component and derives id, name and category', () => {
     const map = mapStoriesToComponents(stories);
 
-    expect([...map.keys()].sort()).toEqual(['Alert', 'Button', 'Input']);
+    expect([...map.keys()].sort()).toEqual([
+      'alert',
+      'components-button',
+      'components-forms-input',
+    ]);
 
-    const button = map.get('Button')!;
+    const button = map.get('components-button')!;
     expect(button.id).toBe('components-button');
     expect(button.title).toBe('Components/Button');
     expect(button.category).toBe('Components');
     expect(button.stories).toHaveLength(2);
 
-    const input = map.get('Input')!;
+    const input = map.get('components-forms-input')!;
     expect(input.category).toBe('Components/Forms');
   });
 
   it('leaves category unset for a top-level story', () => {
-    const alert = mapStoriesToComponents(stories).get('Alert')!;
+    const alert = mapStoriesToComponents(stories).get('alert')!;
 
     expect(alert.name).toBe('Alert');
     expect(alert.category).toBeUndefined();
@@ -59,7 +65,7 @@ describe('mapStoriesToComponents', () => {
       filterFn: (_story, _name, category) => category === 'Components',
     });
 
-    expect([...map.keys()]).toEqual(['Button']);
+    expect([...map.keys()]).toEqual(['components-button']);
   });
 
   it('passes the derived name and category to the filter', () => {
@@ -75,25 +81,68 @@ describe('mapStoriesToComponents', () => {
     expect(seen).toContainEqual(['Alert', undefined]);
   });
 
-  it('keys by lowercased title when asked, so same-named components stay apart', () => {
-    // Two different "Button" components under different paths collapse into one
-    // entry under the default name key. Keying by title keeps them separate.
+  it('keeps same-named components from different paths apart', () => {
+    // Keyed by the last title segment, these two merged into one entry that
+    // carried the first one's id and both sets of stories.
+    const collision = {
+      a: story('core-button--default', 'Core/Button', 'Default'),
+      b: story('legacy-button--default', 'Legacy/Button', 'Default'),
+      c: story('legacy-button--ghost', 'Legacy/Button', 'Ghost'),
+    };
+
+    const map = mapStoriesToComponents(collision);
+
+    expect([...map.keys()].sort()).toEqual(['core-button', 'legacy-button']);
+    expect(map.get('core-button')!.stories).toHaveLength(1);
+    expect(map.get('legacy-button')!.stories).toHaveLength(2);
+    expect(getComponentsArray(map).map(c => c.name)).toEqual(['Button', 'Button']);
+  });
+
+  it('can still key by name or by lowercased title', () => {
     const collision = {
       a: story('core-button--default', 'Core/Button', 'Default'),
       b: story('legacy-button--default', 'Legacy/Button', 'Default'),
     };
 
-    expect(mapStoriesToComponents(collision).size).toBe(1);
+    expect(mapStoriesToComponents(collision, { useComponentKey: 'name' }).size).toBe(1);
+    expect(
+      [...mapStoriesToComponents(collision, { useComponentKey: 'title' }).keys()].sort()
+    ).toEqual(['core/button', 'legacy/button']);
+  });
 
-    const byTitle = mapStoriesToComponents(collision, { useComponentKey: 'title' });
-    expect(byTitle.size).toBe(2);
-    expect([...byTitle.keys()].sort()).toEqual(['core/button', 'legacy/button']);
+  it('leaves docs pages out of the stories and the variant count', () => {
+    const withDocs = {
+      docs: { ...story('avatar--docs', 'Avatar', 'Docs'), type: 'docs' },
+      large: { ...story('avatar--large', 'Avatar', 'Large'), type: 'story' },
+      intro: { ...story('intro--docs', 'Intro', 'Docs'), type: 'docs' },
+    };
+
+    const map = mapStoriesToComponents(withDocs);
+
+    // "Intro" has only a docs page, so it is not a component.
+    expect([...map.keys()]).toEqual(['avatar']);
+    expect(toCompactComponent(map.get('avatar')!).variantCount).toBe(1);
   });
 
   it('falls back to the whole id when there is no variant suffix', () => {
     const map = mapStoriesToComponents([story('standalone', 'Standalone', 'Default')]);
 
-    expect(map.get('Standalone')!.id).toBe('standalone');
+    expect(map.get('standalone')!.id).toBe('standalone');
+  });
+});
+
+describe('isDocsEntry and componentIdOf', () => {
+  it('recognises docs entries by type only', () => {
+    expect(isDocsEntry({ type: 'docs' })).toBe(true);
+    expect(isDocsEntry({ type: 'story' })).toBe(false);
+    // Pre-v7 indexes carry no type at all: everything in them is a story.
+    expect(isDocsEntry({})).toBe(false);
+    expect(isDocsEntry(undefined)).toBe(false);
+  });
+
+  it('takes the component part of a story id', () => {
+    expect(componentIdOf('components-button--primary')).toBe('components-button');
+    expect(componentIdOf('standalone')).toBe('standalone');
   });
 });
 
@@ -107,7 +156,7 @@ describe('getComponentsArray', () => {
 
 describe('toCompactComponent', () => {
   it('replaces the story list with a count', () => {
-    const button = mapStoriesToComponents(stories).get('Button')!;
+    const button = mapStoriesToComponents(stories).get('components-button')!;
 
     expect(toCompactComponent(button)).toEqual({
       id: 'components-button',
@@ -119,7 +168,7 @@ describe('toCompactComponent', () => {
   });
 
   it('omits category when the component has none', () => {
-    const alert = mapStoriesToComponents(stories).get('Alert')!;
+    const alert = mapStoriesToComponents(stories).get('alert')!;
 
     expect(toCompactComponent(alert)).not.toHaveProperty('category');
   });

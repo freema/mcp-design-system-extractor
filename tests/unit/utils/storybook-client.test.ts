@@ -6,13 +6,15 @@ const puppeteerInstances: Array<{
   launch: ReturnType<typeof vi.fn>;
   fetchComponentHTML: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
+  onDisconnected: (() => void) | undefined;
 }> = [];
 
 let launchBehaviour: () => Promise<void> = async () => {};
 
 vi.mock('../../../src/utils/puppeteer-client.js', () => ({
-  PuppeteerClient: vi.fn(function () {
+  PuppeteerClient: vi.fn(function (onDisconnected?: () => void) {
     const instance = {
+      onDisconnected,
       launch: vi.fn(() => launchBehaviour()),
       fetchComponentHTML: vi.fn(async (_url: string, storyId: string) => ({
         storyId,
@@ -165,12 +167,12 @@ describe('fetchStoriesIndex', () => {
   });
 });
 
-describe('fetchComponentHTML', () => {
-  const clientWithIndex = () => {
-    fetchMock.mockResolvedValueOnce(jsonResponse(INDEX));
-    return new StorybookClient();
-  };
+const clientWithIndex = () => {
+  fetchMock.mockResolvedValueOnce(jsonResponse(INDEX));
+  return new StorybookClient();
+};
 
+describe('fetchComponentHTML', () => {
   it('rejects a story id that is not in the index', async () => {
     const client = clientWithIndex();
 
@@ -216,7 +218,8 @@ describe('fetchComponentHTML', () => {
     expect(puppeteerInstances).toHaveLength(1);
     expect(puppeteerInstances[0]!.fetchComponentHTML).toHaveBeenCalledWith(
       'http://localhost:6006/iframe.html?id=components-button--primary',
-      'components-button--primary'
+      'components-button--primary',
+      expect.any(Number)
     );
   });
 
@@ -289,6 +292,71 @@ describe('fetchComponentHTML', () => {
     await expect(client.fetchComponentHTML('components-button--primary')).rejects.toThrow(
       /\[TIMEOUT_ERROR\].*for story components-button--primary/s
     );
+  });
+});
+
+describe('fetchComponentHTML — render budget', () => {
+  const renderWith = async (timeoutMs?: number) => {
+    const client = clientWithIndex();
+    fetchMock.mockResolvedValueOnce(htmlResponse(iframeHTML('')));
+    await client.fetchComponentHTML(
+      'components-button--primary',
+      timeoutMs === undefined ? {} : { timeoutMs }
+    );
+    return puppeteerInstances[0]!.fetchComponentHTML.mock.calls[0]![2] as number;
+  };
+
+  it('gives the browser the caller timeout, less a margin', async () => {
+    const budget = await renderWith(60000);
+
+    // Was a fixed 8000 regardless of the timeout asked for.
+    expect(budget).toBeGreaterThan(58000);
+    expect(budget).toBeLessThanOrEqual(59000);
+  });
+
+  it('keeps the default budget under the default timeout', async () => {
+    const budget = await renderWith();
+
+    expect(budget).toBeGreaterThan(5000);
+    expect(budget).toBeLessThan(15000);
+  });
+});
+
+describe('fetchComponentHTML — docs entries', () => {
+  it('refuses a docs page instead of waiting for it to render', async () => {
+    const client = new StorybookClient();
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({
+        v: 5,
+        entries: {
+          'avatar--docs': { id: 'avatar--docs', title: 'Avatar', name: 'Docs', type: 'docs' },
+        },
+      })
+    );
+
+    await expect(client.fetchComponentHTML('avatar--docs')).rejects.toThrow(
+      /documentation page, not a story/
+    );
+    // Only the index was fetched: no iframe request, no browser.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(puppeteerInstances).toHaveLength(0);
+  });
+});
+
+describe('browser crash', () => {
+  it('starts a new browser after the old one disconnected', async () => {
+    const client = clientWithIndex();
+    fetchMock.mockResolvedValue(htmlResponse(iframeHTML('')));
+
+    await client.fetchComponentHTML('components-button--primary');
+    expect(puppeteerInstances).toHaveLength(1);
+
+    // The browser dies. A dead client used to stay cached for good.
+    puppeteerInstances[0]!.onDisconnected!();
+
+    await client.fetchComponentHTML('components-button--default');
+    expect(puppeteerInstances).toHaveLength(2);
+    expect(puppeteerInstances[1]!.launch).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -9,6 +9,15 @@ import {
   createTimeoutError,
 } from './error-formatter.js';
 import { OPERATION_TIMEOUTS, getEnvironmentTimeout } from './timeout-constants.js';
+import { isDocsEntry } from './story-mapper.js';
+
+export interface FetchComponentHTMLOptions {
+  /** Time allowed for the whole fetch, rendering included. */
+  timeoutMs?: number;
+}
+
+/** Kept back from the caller's timeout so the render error is reported first. */
+const RENDER_MARGIN_MS = 1000;
 
 export class StorybookClient {
   private baseUrl: string;
@@ -53,8 +62,13 @@ export class StorybookClient {
    */
   private getPuppeteerClient(): Promise<PuppeteerClient> {
     if (!this.puppeteerClientPromise) {
-      const client = new PuppeteerClient();
-      this.puppeteerClientPromise = client
+      // If the browser dies, forget it so the next call launches a new one.
+      const client = new PuppeteerClient(() => {
+        if (this.puppeteerClientPromise === promise) {
+          this.puppeteerClientPromise = null;
+        }
+      });
+      const promise: Promise<PuppeteerClient> = client
         .launch()
         .then(() => client)
         .catch((error: unknown) => {
@@ -62,6 +76,7 @@ export class StorybookClient {
           this.puppeteerClientPromise = null;
           throw error;
         });
+      this.puppeteerClientPromise = promise;
     }
     return this.puppeteerClientPromise;
   }
@@ -122,14 +137,19 @@ export class StorybookClient {
     );
   }
 
-  async fetchComponentHTML(storyId: string): Promise<ComponentHTML> {
+  async fetchComponentHTML(
+    storyId: string,
+    options: FetchComponentHTMLOptions = {}
+  ): Promise<ComponentHTML> {
     const cacheKey = `component-html-${storyId}`;
     const cached = this.cache.get<ComponentHTML>(cacheKey);
     if (cached) {
       return cached;
     }
 
-    const timeoutMs = getEnvironmentTimeout(OPERATION_TIMEOUTS.fetchComponentHTML);
+    const timeoutMs =
+      options.timeoutMs ?? getEnvironmentTimeout(OPERATION_TIMEOUTS.fetchComponentHTML);
+    const startedAt = Date.now();
 
     try {
       // First, validate that the story ID exists in the stories index
@@ -144,6 +164,16 @@ export class StorybookClient {
           storyId
         );
         throw new Error(notFoundError.message);
+      }
+
+      if (isDocsEntry(stories[storyId])) {
+        const docsError = createNotFoundError(
+          'fetch component HTML',
+          'story',
+          `"${storyId}" is a documentation page, not a story, so it has no component HTML. Use get_component_html with variantsOnly=true to list the stories of this component`,
+          storyId
+        );
+        throw new Error(docsError.message);
       }
 
       const url = `${this.baseUrl}/iframe.html?id=${encodeURIComponent(storyId)}`;
@@ -194,9 +224,14 @@ export class StorybookClient {
         return result;
       }
 
-      // Static content not available, use Puppeteer for dynamic rendering
+      // Static content not available, use a browser for dynamic rendering.
+      // It gets what is left of the caller's timeout, minus a margin so its
+      // own error ("could not load story content") arrives before the caller
+      // gives up with a bare timeout. This used to be a fixed 8s whatever
+      // timeout the caller asked for.
       const puppeteerClient = await this.getPuppeteerClient();
-      const result = await puppeteerClient.fetchComponentHTML(url, storyId);
+      const budgetMs = Math.max(1000, timeoutMs - (Date.now() - startedAt) - RENDER_MARGIN_MS);
+      const result = await puppeteerClient.fetchComponentHTML(url, storyId, budgetMs);
 
       this.cache.set(cacheKey, result);
       return result;

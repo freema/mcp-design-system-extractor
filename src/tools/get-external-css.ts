@@ -1,5 +1,5 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
 import { formatSuccessResponse, handleErrorWithContext } from '../utils/error-handler.js';
 import { extractDesignTokens } from '../utils/html-css-parser.js';
 import { DesignToken } from '../types/storybook.js';
@@ -165,7 +165,7 @@ export async function handleGetExternalCSS(input: any) {
   let validatedInput: any;
   try {
     validatedInput = validateGetExternalCSSInput(input);
-    const client = new StorybookClient();
+    const client = getSharedStorybookClient();
     const baseUrl = client.getStorybookUrl();
 
     // Make URL absolute if it's relative

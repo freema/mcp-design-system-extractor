@@ -1,5 +1,5 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { StorybookClient } from '../utils/storybook-client.js';
+import { getSharedStorybookClient } from '../utils/shared-client.js';
 import { handleError, formatSuccessResponse } from '../utils/error-handler.js';
 import { validateGetComponentDependenciesInput } from '../utils/validators.js';
 import { ComponentDependencies } from '../types/storybook.js';
@@ -23,7 +23,7 @@ export const getComponentDependenciesTool: Tool = {
 export async function handleGetComponentDependencies(input: any) {
   try {
     const validatedInput = validateGetComponentDependenciesInput(input);
-    const client = new StorybookClient();
+    const client = getSharedStorybookClient();
 
     // Fetch the component HTML
     const componentHTML = await client.fetchComponentHTML(validatedInput.componentId);

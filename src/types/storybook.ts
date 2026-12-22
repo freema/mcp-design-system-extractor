@@ -2,6 +2,8 @@ export interface StorybookStory {
   id: string;
   title: string;
   name: string;
+  /** `story` or `docs`; absent in the pre-v7 `stories.json` format. */
+  type?: string;
   importPath?: string;
   kind?: string;
   story?: string;
