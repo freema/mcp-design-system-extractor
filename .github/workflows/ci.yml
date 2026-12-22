@@ -1,10 +1,10 @@
 name: CI
 
+# Run by hand only (Actions tab or `gh workflow run ci.yml`). The same checks
+# run locally with `npm run check:all`; releases are covered by release.yml
+# and publish.yml.
 on:
-  push:
-    branches: [main, develop]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
